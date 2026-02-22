@@ -3,7 +3,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs
 
 // ===== Configuration =====
 const CONFIG = {
-    API_KEY: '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',
+    API_KEY: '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',
     API_URL: 'https://openrouter.ai/api/v1/chat/completions',
     MODEL: 'google/gemini-2.0-flash-001',
     MAX_RETRIES: 2
@@ -49,6 +49,7 @@ let dataCardsGrid, refreshDataBtn;
 let completenessHead, completenessBody;
 let successModal, modalStats, modalCardsGrid, modalSubtitle, modalCloseBtn;
 let exportBtn, exportStats;
+let pdfArchiveList, pdfWaliFilter;
 
 document.addEventListener('DOMContentLoaded', function () {
     // ===== Preloader =====
@@ -154,6 +155,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     exportBtn = document.getElementById('exportBtn');
     exportStats = document.getElementById('exportStats');
+    pdfArchiveList = document.getElementById('pdfArchiveList');
+    pdfWaliFilter = document.getElementById('pdfWaliFilter');
 
     // ===== Check DB Connection =====
     checkDB();
@@ -167,7 +170,7 @@ document.addEventListener('DOMContentLoaded', function () {
             tab.classList.add('active');
             document.getElementById(`tab${target.charAt(0).toUpperCase() + target.slice(1)}`).classList.add('active');
 
-            if (target === 'data') { loadDataCards(); loadCompletenessTable(); }
+            if (target === 'data') { loadDataCards(); loadCompletenessTable(); loadPdfArchive(); }
             if (target === 'export') loadExportStats();
         });
     });
@@ -184,8 +187,9 @@ document.addEventListener('DOMContentLoaded', function () {
     clearAllBtn.addEventListener('click', resetUpload);
     uploadAgainBtn.addEventListener('click', resetUpload);
     processBtn.addEventListener('click', startProcessing);
-    refreshDataBtn.addEventListener('click', () => { loadDataCards(); loadCompletenessTable(); });
+    refreshDataBtn.addEventListener('click', () => { loadDataCards(); loadCompletenessTable(); loadPdfArchive(); });
     exportBtn.addEventListener('click', downloadFullExcel);
+    pdfWaliFilter.addEventListener('change', () => loadPdfArchive());
     modalCloseBtn.addEventListener('click', () => successModal.classList.remove('active'));
     successModal.addEventListener('click', e => { if (e.target === successModal) successModal.classList.remove('active'); });
 
@@ -536,6 +540,7 @@ async function startProcessing() {
     for (const { file, chunks, fileIndex } of fileChunks) {
         if (chunks.length === 0) continue;
         let fileRecords = 0;
+        let fileMetaWali = null, fileMetaKelas = null, fileMetaSem = null, fileMetaHuruf = null, fileMetaTA = null;
 
         for (let c = 0; c < chunks.length; c++) {
             const chunk = chunks[c];
@@ -565,6 +570,18 @@ async function startProcessing() {
                     totalErrors += result.errors;
                     fileRecords += records.length;
                     addLog(`✅ ${file.name} ${chunkLabel}: ${result.inserted} baru, ${result.updated} update`, 'success');
+
+                    // Collect metadata from first valid record
+                    if (!fileMetaWali) {
+                        for (const rec of records) {
+                            if (rec.wali_kelas) { fileMetaWali = rec.wali_kelas; }
+                            if (rec.kelas) { fileMetaKelas = rec.kelas; }
+                            if (rec.semester) { fileMetaSem = rec.semester; }
+                            if (rec.kelas_huruf) { fileMetaHuruf = rec.kelas_huruf; }
+                            if (rec.tahun_ajaran) { fileMetaTA = rec.tahun_ajaran; }
+                            if (fileMetaWali && fileMetaKelas && fileMetaSem) break;
+                        }
+                    }
                 } else {
                     addLog(`⚠️ ${file.name} ${chunkLabel}: Tidak ada data`, 'error');
                 }
@@ -578,6 +595,24 @@ async function startProcessing() {
 
         updateFileStatus(fileIndex, fileRecords > 0 ? 'done' : 'error',
             fileRecords > 0 ? `${fileRecords} record` : 'No data');
+
+        // Upload PDF to storage after processing
+        if (fileRecords > 0) {
+            try {
+                addLog(`📁 Mengupload ${file.name} ke arsip...`, 'info');
+                await uploadPdfToStorage(file, {
+                    wali_kelas: fileMetaWali,
+                    kelas: fileMetaKelas,
+                    semester: fileMetaSem,
+                    kelas_huruf: fileMetaHuruf,
+                    tahun_ajaran: fileMetaTA,
+                    jumlah: fileRecords
+                });
+                addLog(`✅ ${file.name} tersimpan di arsip`, 'success');
+            } catch (storageErr) {
+                addLog(`⚠️ Gagal menyimpan ${file.name} ke arsip: ${storageErr.message}`, 'error');
+            }
+        }
     }
 
     updateProgress(100, 'Selesai!');
@@ -1267,3 +1302,194 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// ===== PDF Archive: Upload to Supabase Storage =====
+async function uploadPdfToStorage(file, meta) {
+    // Build descriptive filename: walas_Semester_kelas_tahunAjar_jumlahData.pdf
+    const waliName = (meta.wali_kelas || 'Unknown').replace(/[^a-zA-Z0-9 .,'-]/g, '').trim().replace(/\s+/g, '_');
+    const semLabel = meta.semester ? `Semester${meta.semester}` : 'Sem-';
+    const kelasLabel = meta.kelas ? `Kelas${meta.kelas}${meta.kelas_huruf || ''}` : 'Kelas-';
+    const taLabel = meta.tahun_ajaran ? meta.tahun_ajaran.replace('/', '-') : 'TA-';
+    const jumlahLabel = `${meta.jumlah || 0}data`;
+    const timestamp = Date.now();
+
+    const displayName = `${waliName}_${semLabel}_${kelasLabel}_${taLabel}_${jumlahLabel}.pdf`;
+    const storagePath = `${timestamp}_${displayName}`;
+
+    // Upload file to Supabase Storage bucket 'rapot-pdfs'
+    const { error: uploadErr } = await db.storage
+        .from('rapot-pdfs')
+        .upload(storagePath, file, { contentType: 'application/pdf', upsert: false });
+    if (uploadErr) throw uploadErr;
+
+    // Save metadata to pdf_files table
+    const { error: metaErr } = await db
+        .from('pdf_files')
+        .insert({
+            file_name: displayName,
+            storage_path: storagePath,
+            file_size: file.size,
+            wali_kelas: meta.wali_kelas,
+            kelas: meta.kelas,
+            semester: meta.semester,
+            kelas_huruf: meta.kelas_huruf
+        });
+    if (metaErr) throw metaErr;
+}
+
+// ===== PDF Archive: Load & Render List =====
+async function loadPdfArchive() {
+    if (!pdfArchiveList) return;
+    pdfArchiveList.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:30px;">Memuat arsip PDF...</div>';
+
+    try {
+        // Load all pdf_files
+        const { data: files, error } = await db
+            .from('pdf_files')
+            .select('*')
+            .order('uploaded_at', { ascending: false });
+        if (error) throw error;
+
+        if (!files || files.length === 0) {
+            pdfArchiveList.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:30px;">Belum ada file PDF tersimpan. Upload dan proses rapot terlebih dahulu.</div>';
+            // Clear filter
+            pdfWaliFilter.innerHTML = '<option value="all">Semua Wali Kelas</option>';
+            return;
+        }
+
+        // Populate wali kelas filter
+        const waliSet = new Set();
+        files.forEach(f => { if (f.wali_kelas) waliSet.add(f.wali_kelas); });
+        const currentFilter = pdfWaliFilter.value;
+        pdfWaliFilter.innerHTML = '<option value="all">Semua Wali Kelas</option>';
+        [...waliSet].sort().forEach(w => {
+            pdfWaliFilter.innerHTML += `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`;
+        });
+        // Restore selection
+        if (currentFilter !== 'all' && waliSet.has(currentFilter)) {
+            pdfWaliFilter.value = currentFilter;
+        }
+
+        // Apply filter
+        const filterVal = pdfWaliFilter.value;
+        const filtered = filterVal === 'all' ? files : files.filter(f => f.wali_kelas === filterVal);
+
+        if (filtered.length === 0) {
+            pdfArchiveList.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:30px;">Tidak ada file untuk wali kelas ini.</div>';
+            return;
+        }
+
+        // Render as table
+        const rows = filtered.map((f, i) => {
+            const dateStr = new Date(f.uploaded_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            const sizeKB = f.file_size ? (f.file_size / 1024).toFixed(1) + ' KB' : '-';
+            const kelasLabel = f.kelas ? `${f.kelas}${f.kelas_huruf || ''}` : '-';
+            const semLabel = f.semester || '-';
+            const wali = f.wali_kelas || '-';
+
+            return `<tr>
+                <td>${i + 1}</td>
+                <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(f.file_name)}">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2" style="flex-shrink:0;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(f.file_name)}</span>
+                    </div>
+                </td>
+                <td>${kelasLabel}</td>
+                <td>${semLabel}</td>
+                <td style="white-space:nowrap;">${escapeHtml(wali)}</td>
+                <td>${sizeKB}</td>
+                <td style="white-space:nowrap;">${dateStr}</td>
+                <td>
+                    <div style="display:flex;gap:6px;">
+                        <button class="btn btn-outline btn-sm pdf-action-btn" onclick="viewPdf('${escapeHtml(f.storage_path)}')" title="View">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                        <button class="btn btn-outline btn-sm pdf-action-btn" onclick="downloadPdf('${escapeHtml(f.storage_path)}', '${escapeHtml(f.file_name)}')" title="Download">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        </button>
+                        <button class="btn btn-ghost btn-sm pdf-action-btn" onclick="deletePdfFile('${f.id}', '${escapeHtml(f.storage_path)}')" title="Hapus">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                        </button>
+                    </div>
+                </td>
+            </tr>`;
+        }).join('');
+
+        pdfArchiveList.innerHTML = `
+            <div class="table-wrapper">
+                <table class="data-table pdf-archive-table">
+                    <thead><tr>
+                        <th>No</th>
+                        <th style="text-align:left;">Nama File</th>
+                        <th>Kelas</th>
+                        <th>Sem</th>
+                        <th>Wali Kelas</th>
+                        <th>Ukuran</th>
+                        <th>Tanggal Upload</th>
+                        <th>Aksi</th>
+                    </tr></thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            </div>
+            <div style="margin-top:8px;font-size:0.75rem;color:var(--text-muted);text-align:right;">${filtered.length} file ditemukan</div>`;
+
+    } catch (err) {
+        pdfArchiveList.innerHTML = `<div style="color:var(--error);padding:20px;">Error: ${err.message}</div>`;
+    }
+}
+
+// ===== PDF Archive: View in new tab =====
+window.viewPdf = function (storagePath) {
+    const { data } = db.storage.from('rapot-pdfs').getPublicUrl(storagePath);
+    if (data && data.publicUrl) {
+        window.open(data.publicUrl, '_blank');
+    } else {
+        alert('Gagal mendapatkan URL file.');
+    }
+};
+
+// ===== PDF Archive: Download =====
+window.downloadPdf = async function (storagePath, fileName) {
+    try {
+        const { data } = db.storage.from('rapot-pdfs').getPublicUrl(storagePath);
+        if (!data || !data.publicUrl) throw new Error('URL tidak ditemukan');
+
+        const response = await fetch(data.publicUrl);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    } catch (err) {
+        alert('Gagal download: ' + err.message);
+    }
+};
+
+// ===== PDF Archive: Delete =====
+window.deletePdfFile = async function (id, storagePath) {
+    if (!confirm('Hapus file PDF ini dari arsip?')) return;
+
+    try {
+        // Delete from storage
+        const { error: storageErr } = await db.storage
+            .from('rapot-pdfs')
+            .remove([storagePath]);
+        if (storageErr) console.warn('Storage delete warning:', storageErr.message);
+
+        // Delete metadata
+        const { error: dbErr } = await db
+            .from('pdf_files')
+            .delete()
+            .eq('id', id);
+        if (dbErr) throw dbErr;
+
+        // Reload
+        loadPdfArchive();
+    } catch (err) {
+        alert('Gagal menghapus: ' + err.message);
+    }
+};

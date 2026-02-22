@@ -48,3 +48,20 @@ ALTER TABLE grades ENABLE ROW LEVEL SECURITY;
 -- Policies: allow all operations for anon
 CREATE POLICY "Allow all for students" ON students FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow all for grades" ON grades FOR ALL USING (true) WITH CHECK (true);
+
+-- Tabel PDF Files (metadata file PDF yang diupload)
+CREATE TABLE IF NOT EXISTS pdf_files (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  file_name TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  file_size BIGINT,
+  wali_kelas TEXT,
+  kelas INT,
+  semester INT,
+  kelas_huruf TEXT,
+  uploaded_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pdf_files_wali ON pdf_files(wali_kelas);
+ALTER TABLE pdf_files ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Allow all for pdf_files" ON pdf_files FOR ALL USING (true) WITH CHECK (true);

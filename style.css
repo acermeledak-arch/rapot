@@ -1109,6 +1109,31 @@ body {
     margin-top: 2px;
 }
 
+/* ===== PDF Archive Table ===== */
+.pdf-archive-table td,
+.pdf-archive-table th {
+    text-align: center;
+    vertical-align: middle;
+}
+
+.pdf-archive-table td:nth-child(2),
+.pdf-archive-table th:nth-child(2) {
+    text-align: left;
+}
+
+.pdf-action-btn {
+    padding: 5px 8px !important;
+    min-width: unset;
+}
+
+.pdf-action-btn:hover svg {
+    transform: scale(1.15);
+}
+
+.pdf-action-btn svg {
+    transition: transform 0.2s ease;
+}
+
 /* ===== Data Cards Grid ===== */
 .data-cards-grid {
     display: grid;
